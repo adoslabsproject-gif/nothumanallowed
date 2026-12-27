@@ -1390,7 +1390,7 @@ export function register(router) {
       // If the output looks like JSON, return it as JSON; otherwise as text
       try { sendJSON(res, 200, JSON.parse(output)); }
       catch {
-        res.writeHead(200, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
+        res.writeHead(200, { 'Content-Type': 'text/plain' });
         res.end(String(output));
       }
     } catch (e) { sendError(res, 500, e.message); }

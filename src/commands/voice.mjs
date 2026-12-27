@@ -20,6 +20,7 @@ import { loadConfig } from '../config.mjs';
 import { callLLM } from '../services/llm.mjs';
 import { VERSION } from '../constants.mjs';
 import { info, ok, fail, warn, C, G, D, NC, BOLD } from '../ui.mjs';
+import { createGuard, guardHttp } from '../server/request-guard.mjs';
 import {
   parseActions,
   executeTool,
@@ -422,14 +423,14 @@ if (window.speechSynthesis) {
 }
 
 // ── HTTP Helpers ──────────────────────────────────────────────────────────
+// No CORS headers: the voice page and its API share one origin. Until 17.0.3
+// `Access-Control-Allow-Origin: *` let any site open in the browser drive
+// /api/chat, which runs tools with the user's accounts and keys.
 
 function sendJSON(res, statusCode, data) {
   const body = JSON.stringify(data);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type',
     'Cache-Control': 'no-cache',
   });
   res.end(body);
@@ -495,17 +496,19 @@ export async function cmdVoice(args) {
 
   const htmlPage = getVoiceHTML(port, hasOpenAIKey);
 
+  const guard = createGuard({ port });
+
   async function handleRequest(req, res) {
     const url = new URL(req.url, `http://127.0.0.1:${port}`);
     const pathname = url.pathname;
     const method = req.method;
 
+    // Host and Origin of this server only (request-guard.mjs): this page's
+    // own calls pass, another site's are refused.
+    if (!guardHttp(guard, req, res)) return;
+
     if (method === 'OPTIONS') {
-      res.writeHead(204, {
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET,POST,OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type',
-      });
+      res.writeHead(204, { Allow: 'GET, POST' });
       res.end();
       return;
     }

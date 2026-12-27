@@ -13,6 +13,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import net from 'node:net';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { createGuard } from '../src/server/request-guard.mjs';
 import { createRequestHandler, sendJSON } from '../src/server/index.mjs';
@@ -22,6 +28,7 @@ const require = createRequire(import.meta.url);
 const WebSocket = require('../node_modules/ws/index.js');
 
 const EVIL = 'https://evil.example';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 /** A request as the guard sees it. */
 function req({ host, origin, site, url = '/', method = 'GET', cookie, remote = '127.0.0.1' }) {
@@ -159,3 +166,80 @@ test('setupWebSocket refuses to start without a guard', () => {
   const server = http.createServer();
   assert.throws(() => setupWebSocket(server), /needs the request guard/);
 });
+
+/** A free local port. */
+function freePort() {
+  return new Promise((resolve) => {
+    const s = net.createServer();
+    s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+  });
+}
+
+function request(port, { method = 'GET', path = '/', headers = {}, body }) {
+  return new Promise((resolve, reject) => {
+    const rq = http.request({ host: '127.0.0.1', port, method, path, headers }, (res) => {
+      let text = '';
+      res.on('data', (c) => { text += c; });
+      res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text }));
+    });
+    rq.on('error', reject);
+    if (body) rq.write(body);
+    rq.end();
+  });
+}
+
+test('nha voice: another site cannot drive /api/chat, which runs tools', async () => {
+  // The real command, with a HOME of its own and a fake key: on 17.0.3 this
+  // request reached the model and the tools and came back with CORS for all.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nha-voice-'));
+  fs.mkdirSync(path.join(home, '.nha'));
+  fs.writeFileSync(path.join(home, '.nha', 'config.json'),
+    JSON.stringify({ llm: { provider: 'anthropic', apiKey: 'test-key-not-real' } }));
+  const port = await freePort();
+  const child = spawn(process.execPath, [path.join(ROOT, 'bin', 'nha.mjs'), 'voice', `--port=${port}`, '--no-browser'], {
+    env: { ...process.env, HOME: home, USERPROFILE: home },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  try {
+    await new Promise((resolve, reject) => {
+      let out = '';
+      const timer = setTimeout(() => reject(new Error(`nha voice did not start:\n${out}`)), 20_000);
+      const seen = (d) => { out += d; if (out.includes('NHA Voice')) { clearTimeout(timer); resolve(); } };
+      child.stdout.on('data', seen);
+      child.stderr.on('data', seen);
+      child.on('exit', (code) => { clearTimeout(timer); reject(new Error(`nha voice exited ${code}:\n${out}`)); });
+    });
+    const host = `127.0.0.1:${port}`;
+    const evil = await request(port, {
+      method: 'POST', path: '/api/chat',
+      headers: { host, origin: EVIL, 'content-type': 'text/plain' },
+      body: JSON.stringify({ message: 'read my email' }),
+    });
+    assert.equal(evil.status, 403);
+    assert.equal(evil.headers['access-control-allow-origin'], undefined);
+
+    const page = await request(port, { headers: { host } });
+    assert.equal(page.status, 200);
+    assert.match(page.text, /NHA Voice/);
+  } finally {
+    child.kill('SIGKILL');
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+for (const [name, mod] of [['google', '../src/services/google-oauth.mjs'], ['microsoft', '../src/services/microsoft-oauth.mjs']]) {
+  test(`${name} OAuth callback shows the error text, never runs it`, async () => {
+    const { waitForCallback } = await import(mod);
+    const port = await freePort();
+    const waiting = waitForCallback('the-state', port);
+    waiting.catch(() => {});
+    await new Promise((r) => setTimeout(r, 100));
+    const payload = '<img src=x onerror=alert(1)>';
+    const page = await request(port, {
+      path: `/callback?error=${encodeURIComponent(payload)}&error_description=${encodeURIComponent(payload)}`,
+    });
+    assert.ok(!page.text.includes('<img'), page.text);
+    assert.ok(page.text.includes('&lt;img src=x onerror=alert(1)&gt;'), page.text);
+    await assert.rejects(waiting, /OAuth error/);
+  });
+}

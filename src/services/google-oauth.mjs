@@ -115,11 +115,17 @@ function waitForManualCode(authUrl, state) {
   });
 }
 
+/** Text for an HTML page. */
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+}
+
 /**
  * Start ephemeral HTTP server and wait for OAuth callback.
+ * Exported for test/request-guard.test.mjs.
  * @returns {Promise<{code: string, port: number}>}
  */
-function waitForCallback(state, port) {
+export function waitForCallback(state, port) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
       const url = new URL(req.url, `http://127.0.0.1:${port}`);
@@ -135,7 +141,8 @@ function waitForCallback(state, port) {
 
       if (error) {
         res.writeHead(200, { 'Content-Type': 'text/html' });
-        res.end(`<html><body><h2>Authorization failed</h2><p>${error}</p><p>You can close this tab.</p></body></html>`);
+        // The error text comes from the query string: anyone can write it.
+        res.end(`<html><body><h2>Authorization failed</h2><p>${escapeHtml(error)}</p><p>You can close this tab.</p></body></html>`);
         server.close();
         reject(new Error(`OAuth error: ${error}`));
         return;
@@ -168,11 +175,13 @@ function waitForCallback(state, port) {
     server.listen(port, '127.0.0.1');
     server.on('error', () => reject(new Error(`Port ${port} in use`)));
 
-    // 5 minute timeout
-    setTimeout(() => {
+    // 5 minute timeout, gone with the server: until 17.0.4 it kept the
+    // process alive for five minutes after a callback had already arrived.
+    const timeout = setTimeout(() => {
       server.close();
       reject(new Error('OAuth timeout — no callback received within 5 minutes'));
     }, 300_000);
+    server.on('close', () => clearTimeout(timeout));
   });
 }
 

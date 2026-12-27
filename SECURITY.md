@@ -22,15 +22,19 @@ npm i -g nothumanallowed@latest
 ## What `nha ui` exposes
 
 `nha ui` starts a local server (port 3847) that can run commands, read files
-and use your connected accounts on your behalf. Since 17.0.3 it answers only
-its own pages: every request and WebSocket must carry this server's Host and,
+and use your connected accounts on your behalf; `nha voice` (port 3849) and
+the PAO daemon (port 3848) start two more. Since 17.0.4 all three answer only
+their own pages: every request and WebSocket must carry the server's Host and,
 from a browser, its Origin. `nha ui --lan` opens it to your network: other
 machines need the session token printed at start, and anyone with that link
 controls this computer. Use `--lan` only on a network you trust.
 
 ## Past advisories
 
-- 17.0.3: any web page open in the browser could run commands through
-  `/ws/terminal` and call the local API while `nha ui` was running (no Origin
-  or Host check, `Access-Control-Allow-Origin: *`). Reported by F1Security
-  Team HLML (@HLMLSAMDO).
+- 17.0.3 and 17.0.4: any web page open in the browser could run commands
+  through `/ws/terminal` and call the local API while `nha ui` was running
+  (no Origin or Host check, `Access-Control-Allow-Origin: *`); reported by
+  F1Security Team HLML (@HLMLSAMDO), fixed in 17.0.3. While fixing it we found
+  the same hole in the daemon's event socket (fixed in 17.0.3) and in
+  `nha voice`, whose `/api/chat` runs tools (fixed in 17.0.4), and escaped the
+  error text of the OAuth callback pages (17.0.4). Update to 17.0.4.
