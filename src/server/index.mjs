@@ -27,6 +27,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { exec } from 'child_process';
+import { createGuard, guardHttp, isLoopbackAddress } from './request-guard.mjs';
 
 // ── Paths ────────────────────────────────────────────────────────────────────
 
@@ -57,14 +58,14 @@ const MIME = {
 };
 
 // ── HTTP helpers ─────────────────────────────────────────────────────────────
+// No CORS headers anywhere: the UI and its API share one origin, and until
+// 17.0.2 `Access-Control-Allow-Origin: *` let any site read every answer
+// (request-guard.mjs tells the story).
 
 export function sendJSON(res, status, data) {
   const body = JSON.stringify(data);
   res.writeHead(status, {
     'Content-Type': 'application/json',
-    'Access-Control-Allow-Origin': '*',
-    'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
-    'Access-Control-Allow-Headers': 'Content-Type,Authorization',
     'Cache-Control': 'no-cache',
   });
   res.end(body);
@@ -98,7 +99,6 @@ export function sendSSE(res) {
     'Content-Type': 'text/event-stream',
     'Cache-Control': 'no-cache',
     'Connection': 'keep-alive',
-    'Access-Control-Allow-Origin': '*',
   });
   return {
     send: (data) => res.write(`data: ${JSON.stringify(data)}\n\n`),
@@ -279,22 +279,27 @@ async function validateGoogleOAuth(req) {
 
 // ── Main request handler ─────────────────────────────────────────────────────
 
-let _router = null; // initialized in startServer()
-
-async function handleRequest(req, res) {
-  const router = _router;
+/**
+ * The handler of the UI server: the guard first, then the API and the UI.
+ * Exported with its router and guard as arguments so that the guard can be
+ * tested on the real handler without starting the whole of `nha ui`.
+ */
+export function createRequestHandler(router, guard) {
+  return async function handleRequest(req, res) {
   const start = Date.now();
   const url = new URL(req.url, `http://localhost`);
   const { pathname } = url;
   const method = req.method;
 
-  // CORS preflight
+  if (!guardHttp(guard, req, res)) {
+    logRequest(method, pathname, res.statusCode, Date.now() - start);
+    return;
+  }
+
+  // Same-origin pages never send a preflight; nothing here answers one with
+  // permissions.
   if (method === 'OPTIONS') {
-    res.writeHead(204, {
-      'Access-Control-Allow-Origin': '*',
-      'Access-Control-Allow-Methods': 'GET,POST,PUT,PATCH,DELETE,OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type,Authorization',
-    });
+    res.writeHead(204, { Allow: 'GET, POST, PUT, PATCH, DELETE' });
     res.end();
     return;
   }
@@ -354,12 +359,17 @@ async function handleRequest(req, res) {
     if (!res.headersSent) sendError(res, 500, e.message);
     logRequest(method, pathname, 500, Date.now() - start);
   }
+  };
 }
 
 // ── Start ────────────────────────────────────────────────────────────────────
 
 export async function startServer({ port = 3847, host = '127.0.0.1', noBrowser = false } = {}) {
-  _router = await buildRouter();
+  const router = await buildRouter();
+  // Bound to anything but this machine's own address = LAN mode: the
+  // session token is required from other machines (request-guard.mjs).
+  const lan = !isLoopbackAddress(host) && host !== 'localhost';
+  const guard = createGuard({ port, lan, bindHost: host });
   const { setupWebSocket } = await import('./ws.mjs');
   const { execSync } = await import('child_process');
 
@@ -374,7 +384,7 @@ export async function startServer({ port = 3847, host = '127.0.0.1', noBrowser =
     }
   } catch {}
 
-  const server = http.createServer(handleRequest);
+  const server = http.createServer(createRequestHandler(router, guard));
 
   // Retry the bind for up to 12 s on EADDRINUSE. The classic case is a fresh
   // self-restart right after the previous process died: the listen socket can
@@ -410,23 +420,27 @@ export async function startServer({ port = 3847, host = '127.0.0.1', noBrowser =
     }
   }
 
-  setupWebSocket(server);
+  setupWebSocket(server, guard);
 
   const G = '\x1b[0;32m', NC = '\x1b[0m', D = '\x1b[2m', BOLD = '\x1b[1m', Y = '\x1b[33m', R = '\x1b[31m';
   const { VERSION } = await import('../constants.mjs');
   console.log(`\n  ${BOLD}${G}NHA${NC} ${D}v${VERSION}${NC}`);
   console.log(`  ${G}✓${NC} Server running on ${G}http://${host}:${port}${NC}`);
-  if (host === '0.0.0.0') {
+  if (lan) {
+    // The token is in these addresses: whoever opens one gets a cookie, and
+    // without it no other machine is answered. Share them only with whom
+    // you would hand this computer's shell.
     try {
       const os = await import('os');
       const nets = os.default.networkInterfaces();
       for (const iface of Object.values(nets)) {
         for (const info of iface || []) {
           if (info.family === 'IPv4' && !info.internal) {
-            console.log(`  ${G}✓${NC} LAN: ${G}http://${info.address}:${port}${NC}`);
+            console.log(`  ${G}✓${NC} LAN: ${G}http://${info.address}:${port}/?token=${guard.token}${NC}`);
           }
         }
       }
+      console.log(`  ${Y}!${NC} ${D}LAN mode: these links give full control of this computer (terminal included). Share them only on a network you trust.${NC}`);
     } catch {}
   }
 

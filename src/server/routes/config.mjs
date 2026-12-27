@@ -431,7 +431,6 @@ export function register(router) {
     res.writeHead(200, {
       'Content-Type': mime,
       'Cache-Control': 'public, max-age=3600',
-      'Access-Control-Allow-Origin': '*',
     });
     res.end(data);
   });

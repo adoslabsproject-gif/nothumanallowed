@@ -1,0 +1,36 @@
+# Security policy
+
+## Reporting a vulnerability
+
+Please report it privately, not in a public issue:
+
+- through GitHub: **Security → Report a vulnerability** on this repository;
+- or by email to ados.labsproject@gmail.com.
+
+You will get an answer within a few days. We fix confirmed issues in a new
+release, publish a GitHub security advisory, request a CVE where it applies,
+and credit the reporter as they ask.
+
+## Supported versions
+
+Only the latest release on npm receives fixes. Update with:
+
+```
+npm i -g nothumanallowed@latest
+```
+
+## What `nha ui` exposes
+
+`nha ui` starts a local server (port 3847) that can run commands, read files
+and use your connected accounts on your behalf. Since 17.0.3 it answers only
+its own pages: every request and WebSocket must carry this server's Host and,
+from a browser, its Origin. `nha ui --lan` opens it to your network: other
+machines need the session token printed at start, and anyone with that link
+controls this computer. Use `--lan` only on a network you trust.
+
+## Past advisories
+
+- 17.0.3: any web page open in the browser could run commands through
+  `/ws/terminal` and call the local API while `nha ui` was running (no Origin
+  or Host check, `Access-Control-Allow-Origin: *`). Reported by F1Security
+  Team HLML (@HLMLSAMDO).

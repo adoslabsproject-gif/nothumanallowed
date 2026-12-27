@@ -444,7 +444,6 @@ Select the optimal agent pipeline. Output ONLY the JSON.`;
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive',
-      'Access-Control-Allow-Origin': '*',
     });
     const sse = (data) => { try { res.write(`data: ${JSON.stringify(data)}\n\n`); } catch {} };
     const keepalive = setInterval(() => { try { res.write(': keepalive\n\n'); } catch {} }, 5000);
@@ -717,7 +716,6 @@ ${okBlock}`;
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-cache',
       'Connection': 'keep-alive',
-      'Access-Control-Allow-Origin': '*',
     });
     const sse = (data) => { try { res.write(`data: ${JSON.stringify(data)}\n\n`); } catch {} };
     const tok = (t) => sse({ token: t });

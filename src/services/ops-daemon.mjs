@@ -30,6 +30,7 @@ import { runPlanningPipeline } from './ops-pipeline.mjs';
 import { getTasks, getWeekTasks } from './task-store.mjs';
 import { startResponder, stopResponder, getResponderStatus, getAllTelegramChatIds } from './message-responder.mjs';
 import { VERSION } from '../constants.mjs';
+import { createGuard, guardHttp, guardUpgrade } from '../server/request-guard.mjs';
 
 const DAEMON_DIR = path.join(NHA_DIR, 'ops', 'daemon');
 const PID_FILE = path.join(DAEMON_DIR, 'daemon.pid');
@@ -358,9 +359,15 @@ const wsClients = new Set();
  * Implements just enough of RFC 6455 for text-frame broadcast.
  */
 function startWebSocketServer() {
+  // The daemon's events carry mail, calendar and task content. Until 17.0.2
+  // any page open in the browser could subscribe to them: the same guard as
+  // the UI server now asks every request for this machine's Host and, when
+  // a browser sends one, the Origin of this server or of the UI on 3847.
+  const guard = createGuard({ port: WS_PORT, alsoOriginPorts: [3847] });
   const server = http.createServer((req, res) => {
+    if (!guardHttp(guard, req, res)) return;
     if (req.url === '/health') {
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
+      res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, clients: wsClients.size }));
       return;
     }
@@ -369,6 +376,7 @@ function startWebSocketServer() {
   });
 
   server.on('upgrade', (req, socket, head) => {
+    if (!guardUpgrade(guard, req, socket)) return;
     const key = req.headers['sec-websocket-key'];
     if (!key) { socket.destroy(); return; }
 

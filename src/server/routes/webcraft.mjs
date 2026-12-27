@@ -2600,7 +2600,6 @@ async function sendZip(projectName, res) {
   res.writeHead(200, {
     'Content-Type': 'application/zip',
     'Content-Disposition': `attachment; filename="${_safeName(projectName)}.zip"`,
-    'Access-Control-Allow-Origin': '*',
   });
   const { spawn: spawnProc } = await import('child_process');
   const zip = spawnProc('zip', ['-r', '-', '.'], { cwd: dir });

@@ -10,6 +10,7 @@ import os from 'os';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { NHA_DIR } from '../constants.mjs';
+import { guardUpgrade } from './request-guard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -20,7 +21,16 @@ const { WebSocketServer } = require(
 let wss = null;
 let wssTerminal = null;
 
-export function setupWebSocket(server) {
+/**
+ * @param {import('http').Server} server
+ * @param {{ check: Function }} guard  the server's request guard
+ *   (request-guard.mjs). Required: without it /ws/terminal is a shell for
+ *   any page the user opens, which is what 17.0.2 was.
+ */
+export function setupWebSocket(server, guard) {
+  if (!guard || typeof guard.check !== 'function') {
+    throw new Error('setupWebSocket needs the request guard: the terminal is a shell');
+  }
   // ── Main WS — daemon events + version ──
   wss = new WebSocketServer({ noServer: true });
 
@@ -59,13 +69,20 @@ export function setupWebSocket(server) {
       try { client.ping(); } catch {}
     }
   }, 30_000);
+  // The heartbeat lives as long as the HTTP server, and alone it does not
+  // keep the process running: until 17.0.3 it outlived a closed server.
+  heartbeatInterval.unref();
   wss.on('close', () => clearInterval(heartbeatInterval));
+  server.on('close', () => clearInterval(heartbeatInterval));
 
   // ── Terminal WS — interactive shell ──
   wssTerminal = new WebSocketServer({ noServer: true });
 
   // ── Manual upgrade handling — prevents conflicts with HTTP handler ──
   server.on('upgrade', (req, socket, head) => {
+    // Origin, Host and, in LAN mode, the session token, before anything:
+    // a browser opens a WebSocket to localhost from any page.
+    if (!guardUpgrade(guard, req, socket)) return;
     const pathname = new URL(req.url || '', 'http://localhost').pathname;
     if (pathname === '/ws') {
       wss.handleUpgrade(req, socket, head, (ws) => { wss.emit('connection', ws, req); });
