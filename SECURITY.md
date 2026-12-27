@@ -38,3 +38,8 @@ controls this computer. Use `--lan` only on a network you trust.
   the same hole in the daemon's event socket (fixed in 17.0.3) and in
   `nha voice`, whose `/api/chat` runs tools (fixed in 17.0.4), and escaped the
   error text of the OAuth callback pages (17.0.4). Update to 17.0.4.
+- 17.0.5: one request for the path `//` ended `nha ui` and `nha voice`
+  (`new URL()` threw outside any handler), and the login command while it
+  waited for the OAuth callback. Reported by F1Security Team HLML
+  (@HLMLSAMDO) on their retest of 17.0.4. Requests whose address cannot be
+  parsed now get 400 (404 on the callback page) and the process keeps running.

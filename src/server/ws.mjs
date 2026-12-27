@@ -10,7 +10,7 @@ import os from 'os';
 import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { NHA_DIR } from '../constants.mjs';
-import { guardUpgrade } from './request-guard.mjs';
+import { guardUpgrade, parseRequestTarget } from './request-guard.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const require = createRequire(import.meta.url);
@@ -82,8 +82,9 @@ export function setupWebSocket(server, guard) {
   server.on('upgrade', (req, socket, head) => {
     // Origin, Host and, in LAN mode, the session token, before anything:
     // a browser opens a WebSocket to localhost from any page.
+    // The guard also refuses (400) an address that cannot be parsed.
     if (!guardUpgrade(guard, req, socket)) return;
-    const pathname = new URL(req.url || '', 'http://localhost').pathname;
+    const { pathname } = parseRequestTarget(req);
     if (pathname === '/ws') {
       wss.handleUpgrade(req, socket, head, (ws) => { wss.emit('connection', ws, req); });
     } else if (pathname.startsWith('/ws/terminal')) {
@@ -94,7 +95,7 @@ export function setupWebSocket(server, guard) {
   });
 
   wssTerminal.on('connection', (ws, req) => {
-    const url = new URL(req.url || '', 'http://localhost');
+    const url = parseRequestTarget(req);
     const cwdParam = url.searchParams.get('cwd') || '';
     let cwd;
     if (cwdParam && !cwdParam.includes('/') && !cwdParam.includes('\\')) {

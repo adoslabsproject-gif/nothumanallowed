@@ -62,6 +62,15 @@ test('local mode: another site, a null origin, a rebound name and a cross-site f
   assert.equal(g.check(req({ host: 'localhost:9999' })).status, 403, 'another port in Host');
 });
 
+test('an address that cannot be parsed gets 400, before any other rule', () => {
+  // new URL('//', base) throws; until 17.0.5 that ended the process.
+  const local = createGuard({ port: 3847 });
+  assert.equal(local.check(req({ host: 'localhost:3847', url: '//' })).status, 400);
+  assert.equal(local.check(req({ host: 'evil.example:3847', origin: EVIL, url: '//' })).status, 400);
+  const lan = createGuard({ port: 3847, lan: true, extraNames: ['192.0.2.10'], token: 'T0k3n' });
+  assert.equal(lan.check(req({ host: '192.0.2.10:3847', remote: '192.0.2.77', url: '//' })).status, 400);
+});
+
 test('LAN mode: other machines need the token, once in the URL and then in the cookie', () => {
   const g = createGuard({ port: 3847, lan: true, extraNames: ['192.0.2.10'], token: 'T0k3n' });
   const remote = '192.0.2.77';
@@ -162,6 +171,40 @@ test('/ws/terminal and /ws refuse a page of another site, and open for this serv
   }
 });
 
+/** A WebSocket upgrade with a raw request target, as `curl --path-as-is` sends it. */
+function rawUpgrade(port, path) {
+  return new Promise((resolve, reject) => {
+    const rq = http.request({
+      host: '127.0.0.1', port, path,
+      headers: {
+        host: `localhost:${port}`, connection: 'Upgrade', upgrade: 'websocket',
+        'sec-websocket-version': '13', 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==',
+      },
+    });
+    rq.on('response', (res) => { res.resume(); resolve(res.statusCode); });
+    rq.on('upgrade', (_res, socket) => { socket.destroy(); resolve(101); });
+    rq.on('error', reject);
+    rq.end();
+  });
+}
+
+test('a request for "//" gets 400 and the UI server keeps running (HTTP and WebSocket)', async () => {
+  // Reported by F1Security Team HLML on 17.0.4: one request for "//" ended
+  // `nha ui` with "TypeError: Invalid URL", from any local program or page.
+  const { server, port } = await startUiServer();
+  try {
+    const plain = await get(port, '//', { host: `localhost:${port}` });
+    assert.equal(plain.statusCode, 400);
+    const crossSite = await get(port, '//', { host: `localhost:${port}`, origin: EVIL, 'sec-fetch-site': 'cross-site' });
+    assert.equal(crossSite.statusCode, 400);
+    assert.equal(await rawUpgrade(port, '//'), 400);
+    const after = await get(port, '/api/anything', { host: `localhost:${port}` });
+    assert.equal(after.statusCode, 200, 'the server still answers');
+  } finally {
+    server.close();
+  }
+});
+
 test('setupWebSocket refuses to start without a guard', () => {
   const server = http.createServer();
   assert.throws(() => setupWebSocket(server), /needs the request guard/);
@@ -221,6 +264,13 @@ test('nha voice: another site cannot drive /api/chat, which runs tools', async (
     const page = await request(port, { headers: { host } });
     assert.equal(page.status, 200);
     assert.match(page.text, /NHA Voice/);
+
+    // "//" ended the process until 17.0.5 (F1Security Team HLML, 2026-12-28).
+    const slashes = await request(port, { path: '//', headers: { host } });
+    assert.equal(slashes.status, 400);
+    const after = await request(port, { headers: { host } });
+    assert.equal(after.status, 200, 'nha voice still answers');
+    assert.equal(child.exitCode, null, 'nha voice is still running');
   } finally {
     child.kill('SIGKILL');
     fs.rmSync(home, { recursive: true, force: true });
@@ -234,6 +284,10 @@ for (const [name, mod] of [['google', '../src/services/google-oauth.mjs'], ['mic
     const waiting = waitForCallback('the-state', port);
     waiting.catch(() => {});
     await new Promise((r) => setTimeout(r, 100));
+    // "//" first: until 17.0.5 it ended the login command. Now a 404, and the
+    // callback still arrives afterwards.
+    const slashes = await request(port, { path: '//' });
+    assert.equal(slashes.status, 404);
     const payload = '<img src=x onerror=alert(1)>';
     const page = await request(port, {
       path: `/callback?error=${encodeURIComponent(payload)}&error_description=${encodeURIComponent(payload)}`,

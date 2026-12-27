@@ -20,7 +20,7 @@ import { loadConfig } from '../config.mjs';
 import { callLLM } from '../services/llm.mjs';
 import { VERSION } from '../constants.mjs';
 import { info, ok, fail, warn, C, G, D, NC, BOLD } from '../ui.mjs';
-import { createGuard, guardHttp } from '../server/request-guard.mjs';
+import { createGuard, guardHttp, parseRequestTarget } from '../server/request-guard.mjs';
 import {
   parseActions,
   executeTool,
@@ -499,13 +499,13 @@ export async function cmdVoice(args) {
   const guard = createGuard({ port });
 
   async function handleRequest(req, res) {
-    const url = new URL(req.url, `http://127.0.0.1:${port}`);
-    const pathname = url.pathname;
     const method = req.method;
 
     // Host and Origin of this server only (request-guard.mjs): this page's
-    // own calls pass, another site's are refused.
+    // own calls pass, another site's are refused, and an address that cannot
+    // be parsed gets 400 (until 17.0.5 `//` ended the process).
     if (!guardHttp(guard, req, res)) return;
+    const { pathname } = parseRequestTarget(req);
 
     if (method === 'OPTIONS') {
       res.writeHead(204, { Allow: 'GET, POST' });

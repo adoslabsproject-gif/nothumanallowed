@@ -27,7 +27,7 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { exec } from 'child_process';
-import { createGuard, guardHttp, isLoopbackAddress } from './request-guard.mjs';
+import { createGuard, guardHttp, isLoopbackAddress, parseRequestTarget } from './request-guard.mjs';
 
 // ── Paths ────────────────────────────────────────────────────────────────────
 
@@ -287,14 +287,16 @@ async function validateGoogleOAuth(req) {
 export function createRequestHandler(router, guard) {
   return async function handleRequest(req, res) {
   const start = Date.now();
-  const url = new URL(req.url, `http://localhost`);
-  const { pathname } = url;
   const method = req.method;
 
+  // The guard first: it also answers 400 to an address that cannot be
+  // parsed, which until 17.0.5 ended the process (parseRequestTarget).
   if (!guardHttp(guard, req, res)) {
-    logRequest(method, pathname, res.statusCode, Date.now() - start);
+    logRequest(method, String(req.url), res.statusCode, Date.now() - start);
     return;
   }
+  const url = parseRequestTarget(req);
+  const { pathname } = url;
 
   // Same-origin pages never send a preflight; nothing here answers one with
   // permissions.

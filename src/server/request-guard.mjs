@@ -39,6 +39,21 @@ export const TOKEN_COOKIE = 'nha_ui_token';
 
 const LOOPBACK_NAMES = ['localhost', '127.0.0.1', '[::1]'];
 
+/**
+ * The address of a request, parsed without throwing: null when it cannot be
+ * parsed. `new URL('//', base)` throws, and until 17.0.5 every handler of the
+ * local servers parsed `req.url` outside a try, so one request for `//` ended
+ * the process (reported by F1Security Team HLML on 2026-12-28). Every handler
+ * parses through here, and the guard answers 400 before anything else.
+ */
+export function parseRequestTarget(req) {
+  try {
+    return new URL(req.url || '/', 'http://local');
+  } catch {
+    return null;
+  }
+}
+
 /** True for a socket address of this machine (IPv4, IPv6, IPv4-mapped). */
 export function isLoopbackAddress(address) {
   if (!address) return false;
@@ -109,6 +124,10 @@ export function createGuard({ port, lan = false, bindHost, token, alsoOriginPort
    *         | { ok: false, status: number, reason: string }}
    */
   function check(req) {
+    const url = parseRequestTarget(req);
+    if (!url) {
+      return { ok: false, status: 400, reason: 'request target cannot be parsed' };
+    }
     const host = String(req.headers.host || '').toLowerCase();
     if (!hosts.has(host)) {
       return { ok: false, status: 403, reason: `host not allowed: ${host || '(none)'}` };
@@ -122,7 +141,6 @@ export function createGuard({ port, lan = false, bindHost, token, alsoOriginPort
     }
     if (!sessionToken || isLoopbackAddress(req.socket?.remoteAddress)) return { ok: true };
 
-    const url = new URL(req.url || '/', 'http://local');
     if (url.pathname.startsWith('/api/webhooks/')) return { ok: true };
     if (tokenMatches(cookieToken(req.headers.cookie))) return { ok: true };
     const fromQuery = url.searchParams.get('token');
@@ -167,7 +185,7 @@ export function guardUpgrade(guard, req, socket) {
   const verdict = guard.check(req);
   if (verdict.ok && !verdict.redirect) return true;
   const status = verdict.ok ? 401 : verdict.status;
-  const text = status === 401 ? 'Unauthorized' : 'Forbidden';
+  const text = { 400: 'Bad Request', 401: 'Unauthorized' }[status] || 'Forbidden';
   socket.write(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
   socket.destroy();
   return false;

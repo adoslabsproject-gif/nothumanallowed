@@ -11,6 +11,7 @@ import { execSync } from 'child_process';
 import os from 'os';
 import { saveTokens, loadTokens, deleteTokens } from './token-store.mjs';
 import { info, ok, fail, warn } from '../ui.mjs';
+import { parseRequestTarget } from '../server/request-guard.mjs';
 
 const SCOPES = [
   'openid',
@@ -64,8 +65,10 @@ function escapeHtml(text) {
 export function waitForCallback(state, port) {
   return new Promise((resolve, reject) => {
     const server = http.createServer((req, res) => {
-      const url = new URL(req.url, `http://127.0.0.1:${port}`);
-      if (url.pathname !== '/callback') {
+      // Parsed without throwing: until 17.0.5 a request for `//` during the
+      // login ended the command (request-guard.mjs, parseRequestTarget).
+      const url = parseRequestTarget(req);
+      if (!url || url.pathname !== '/callback') {
         res.writeHead(404);
         res.end('Not found');
         return;
