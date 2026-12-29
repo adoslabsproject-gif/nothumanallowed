@@ -18,7 +18,10 @@ import { createRequire } from 'module';
 
 const require = createRequire(import.meta.url);
 
-const TSC_ARGS = ['--noEmit', '--checkJs', '--allowJs', '--target', 'es2020', '--moduleResolution', 'bundler', '--skipLibCheck', '--ignoreConfig'];
+// --pretty false: the parser reads `file(line,col): error TSnnnn: message`,
+// and tsc switches to its colored `file:line:col - error` layout by itself
+// in some environments (it did under the pseudo-terminal of npm publish).
+const TSC_ARGS = ['--noEmit', '--checkJs', '--allowJs', '--target', 'es2020', '--moduleResolution', 'bundler', '--skipLibCheck', '--ignoreConfig', '--pretty', 'false'];
 const TIMEOUT_MS = 10_000;
 
 let resolved;

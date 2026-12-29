@@ -44,6 +44,22 @@ describe('tsc-lint', () => {
     assert.ok(diagnostics.some((d) => d.from.line === 2 && /push/.test(d.message)), JSON.stringify(diagnostics));
   });
 
+  // FORCE_COLOR, set by many terminals and by npm under a pseudo-terminal,
+  // made tsc print its colored layout, which the parser does not read: the
+  // check returned nothing (found when npm publish ran these tests).
+  it('reads the errors when the environment forces colors', async () => {
+    const saved = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = '1';
+    try {
+      fs.writeFileSync(path.join(project, 'app.js'), BROKEN);
+      const diagnostics = await lintWithTsc(project, 'app.js');
+      assert.ok(diagnostics?.some((d) => d.from.line === 2 && /push/.test(d.message)), JSON.stringify(diagnostics));
+    } finally {
+      if (saved === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = saved;
+    }
+  });
+
   it('returns no diagnostics for a correct file', async () => {
     fs.writeFileSync(path.join(project, 'ok.js'), 'export const total = [1].concat([2]);\n');
     assert.deepEqual(await lintWithTsc(project, 'ok.js'), []);
