@@ -20,6 +20,7 @@ import { cmdUI } from './commands/ui.mjs';
 import { cmdGoogle } from './commands/google-auth.mjs';
 import { cmdMicrosoft } from './commands/microsoft-auth.mjs';
 import { cmdScan } from './commands/scan.mjs';
+import { cmdEmail } from './commands/email.mjs';
 import { runMemory } from './commands/memory.mjs';
 import { cmdVoice } from './commands/voice.mjs';
 import { cmdPlugin, findPluginForCommand } from './commands/plugin.mjs';
@@ -122,6 +123,9 @@ export async function main(argv) {
 
     case 'scan':
       return cmdScan(args);
+
+    case 'email':
+      return cmdEmail(args);
 
     case 'voice':
       return cmdVoice(args);
@@ -862,6 +866,8 @@ function cmdHelp() {
   console.log(`    agents info <name>    Show agent capabilities & domain`);
   console.log(`    scan <path>           Security scan a project with SABER + ZERO`);
   console.log(`    scan . ${D}--output report.md${NC}   Save report to file`);
+  console.log(`    email accounts        Email accounts and how far each trusts its servers`);
+  console.log(`    email tls <address> <verify|untrusted-certificate|plaintext>   Set it for one account`);
   console.log(`    run "prompt"          Multi-agent deliberation, on this machine with your own models`);
   console.log(`    run "prompt" ${D}--agents saber,zero${NC}   Deliberate with specific agents`);
   console.log(`    run "prompt" ${D}--economy${NC}   About half the tokens (shorter cross-reading)`);

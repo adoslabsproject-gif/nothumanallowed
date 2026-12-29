@@ -442,6 +442,10 @@ export function register(router) {
   router.post('/api/imap/test', async (req, res) => {
     try {
       const body = await parseBody(req);
+      // The TLS policy is the one stored for this address (set with
+      // `nha email tls`), never one sent in the body: a request cannot
+      // weaken it. A new address gets the default, 'verify'.
+      const { tlsPolicyForAddress } = await import('../../services/email-db.mjs');
       const creds = {
         imap_host: body.imap_host,
         imap_port: body.imap_port,
@@ -451,6 +455,7 @@ export function register(router) {
         password: body.password,
         email_address: body.email_address,
         from_name: body.from_name,
+        tls_policy: tlsPolicyForAddress(body.email_address),
       };
       const out = { imap: null, smtp: null };
       try {

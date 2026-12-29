@@ -54,3 +54,13 @@ controls this computer. Use `--lan` only on a network you trust.
   package names reach `npm install`. Found while answering issue #6.
   Update to 17.0.7. (17.0.6 was tagged but never published: its release
   gate failed under `FORCE_COLOR`, fixed in 17.0.7.)
+- 17.0.8: the email client trusted any server. IMAP and SMTP accepted any
+  certificate, IMAP fell back by itself to a connection without TLS, and
+  SMTP sent the password in clear to a server that did not offer STARTTLS:
+  on an untrusted network whoever answered in the server's place got the
+  mailbox password. Every account now verifies the certificate and requires
+  TLS. For a server with its own certificate, or one without TLS on a
+  network you control, choose it per account:
+  `nha email tls <address> untrusted-certificate` or `... plaintext`.
+  After updating, an account on such a server stops syncing until you do,
+  and the error says which command to run.

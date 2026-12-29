@@ -19,6 +19,7 @@ import {
   getSystemLabel, isSenderBlocked, applyArchivingRules, messageExists,
   updateLabelCounts, getDb, contentHash,
 } from './email-db.mjs';
+import { accountTlsPolicy, allowsPlaintext, certificateErrorCode, tlsOptions, untrustedCertificateError } from './email-tls.mjs';
 
 // ── FOLDER TYPE MAPPING ────────────────────────────────────────────────────
 
@@ -67,11 +68,11 @@ function createImapClient(label, creds, accountId, secureOverride, opts = {}) {
   // TLS hardening configurable per attempt. The `legacy` flag drops the
   // minimum TLS version to v1.0 — required by some old / self-hosted IMAP
   // servers (mail.dimensione-server.it, postfix on legacy CentOS, etc.)
-  // that still refuse TLS 1.2+ ClientHello.
-  const tlsOpts = {
-    rejectUnauthorized: false,
-    ...(opts.legacy ? { minVersion: 'TLSv1', maxVersion: 'TLSv1.3' } : {}),
-  };
+  // that still refuse TLS 1.2+ ClientHello. The certificate check follows
+  // the account's tls_policy (email-tls.mjs): until 17.0.7 any certificate
+  // was accepted.
+  const policy = accountTlsPolicy(creds);
+  const tlsOpts = tlsOptions(policy, opts.legacy ? { minVersion: 'TLSv1', maxVersion: 'TLSv1.3' } : {});
   const clientOpts = {
     host: creds.imap_host,
     port,
@@ -88,13 +89,22 @@ function createImapClient(label, creds, accountId, secureOverride, opts = {}) {
     socketTimeout: 120000,
     tls: tlsOpts,
   };
-  // `plaintext` strategy: connect cleartext AND skip STARTTLS upgrade. For
-  // self-hosted servers that advertise STARTTLS but the upgrade itself is
-  // broken (the most common cause of "wrong version number" after a
-  // successful TCP connect on port 143).
+  // Without implicit TLS, STARTTLS is required before the login unless the
+  // account allows plaintext: imapflow's default goes on in clear when the
+  // server does not offer it, which is all a man in the middle has to do.
+  if (!isSecure && !allowsPlaintext(policy)) {
+    clientOpts.doSTARTTLS = true;
+  }
+  // `plaintext` strategy, only for an account whose policy allows it:
+  // connect cleartext AND skip STARTTLS upgrade. For self-hosted servers that
+  // advertise STARTTLS but the upgrade itself is broken (the most common
+  // cause of "wrong version number" after a successful TCP connect on port
+  // 143). Until 17.0.7 the option was written `disableSTARTTLS`, which
+  // imapflow does not read.
   if (opts.plaintext) {
+    if (!allowsPlaintext(policy)) throw new Error('plaintext strategy on an account whose tls_policy does not allow it');
     clientOpts.disableAutoIdle = true;
-    clientOpts.disableSTARTTLS = true;
+    clientOpts.doSTARTTLS = false;
   }
   const client = new ImapFlow(clientOpts);
   client.on('error', (err) => {
@@ -110,6 +120,9 @@ function createImapClient(label, creds, accountId, secureOverride, opts = {}) {
 // we know STARTTLS is the right mode. If it returns binary garbage starting
 // with 0x16, that's a TLS handshake → we need implicit TLS. If it returns
 // nothing within timeout, the host/port is wrong or firewalled.
+// The banner is judged at its first complete line: until 17.0.7 the probe
+// waited for 200 bytes, an IMAP greeting is about 60, and every probe of a
+// server that answered ended in the 10 s timeout as "unreachable".
 export async function probeImapPort(host, port) {
   const net = await import('net');
   return new Promise((resolve) => {
@@ -128,14 +141,15 @@ export async function probeImapPort(host, port) {
     });
     socket.on('data', (chunk) => {
       buf = Buffer.concat([buf, chunk]);
-      if (buf.length >= 200) {
-        const first = buf[0];
+      const first = buf[0];
+      const tlsRecord = first === 0x16 || first === 0x15 || first === 0x14;
+      if (tlsRecord || buf.includes('\r\n') || buf.length >= 200) {
         const text = buf.toString('utf8').slice(0, 200);
-        if (first === 0x16 || first === 0x15 || first === 0x14) {
+        if (tlsRecord) {
           done({ ok: true, banner: text.replace(/[^\x20-\x7e]/g, '·').slice(0, 100), advice: 'tls-implicit', message: `Il server risponde con un handshake TLS binario. Modalità corretta: TLS IMPLICITO (secure=true). Probabile porta sbagliata se hai messo 143 — prova 993.` });
         } else if (/^\*\s+OK/i.test(text)) {
           const hasStartTls = /STARTTLS/i.test(text);
-          done({ ok: true, banner: text.split('\r\n')[0], advice: hasStartTls ? 'starttls' : 'plaintext', message: hasStartTls ? `Server IMAP in chiaro che annuncia STARTTLS. Modalità corretta: STARTTLS (secure=false, upgrade automatico).` : `Server IMAP in CHIARO senza STARTTLS. ATTENZIONE: nessuna crittografia. Solo per LAN o test — usa "plaintext" se vuoi davvero proseguire.` });
+          done({ ok: true, banner: text.split('\r\n')[0], advice: hasStartTls ? 'starttls' : 'plaintext', message: hasStartTls ? `Server IMAP in chiaro che annuncia STARTTLS. Modalità corretta: STARTTLS (secure=false, upgrade automatico).` : `Server IMAP in CHIARO senza STARTTLS. ATTENZIONE: nessuna crittografia, la password viaggerebbe leggibile. Solo per LAN o test: se vuoi davvero proseguire, nha email tls <indirizzo> plaintext` });
         } else {
           done({ ok: true, banner: text.slice(0, 100), advice: 'unknown', message: `Risposta non riconosciuta dal server: ${text.slice(0, 80)}...` });
         }
@@ -156,6 +170,27 @@ export async function probeImapPort(host, port) {
 // tls. Errors can surface as cleartext OpenSSL output ("wrong version
 // number"), as ImapFlow strings ("Failed to receive greeting"), or as plain
 // socket errors when the server closed the connection mid-handshake.
+/**
+ * Last-resort plaintext (no encryption): for servers that advertise STARTTLS
+ * but the upgrade is broken, OR for explicitly insecure LAN-only servers.
+ * Only for an account whose tls_policy is 'plaintext', never on the standard
+ * secure ports. Until 17.0.7 every account fell back to it by itself.
+ */
+function plaintextStrategy(creds, heuristicSecure) {
+  if (heuristicSecure || !allowsPlaintext(accountTlsPolicy(creds))) return [];
+  return [{ secure: false, legacy: false, plaintext: true, why: 'plaintext-no-tls' }];
+}
+
+/**
+ * A certificate that does not verify ends the attempts: the other TLS modes
+ * would meet the same certificate, and _looksLikeTlsMismatch (which matches
+ * "cert") would otherwise walk on to weaker strategies.
+ */
+function throwIfUntrustedCertificate(err, creds) {
+  const code = certificateErrorCode(err);
+  if (code) throw untrustedCertificateError(creds.imap_host, creds.email_address || creds.username, code);
+}
+
 function _looksLikeTlsMismatch(err) {
   const msg = (err && err.message ? err.message : String(err)).toLowerCase();
   return /(greeting|tls|ssl|wrong\s*version|version\s*number|protocol|enotconn|econnreset|epipe|handshake|record_header|tlsany|alert|cert|disconnected|connection\s*closed)/i.test(msg);
@@ -201,13 +236,12 @@ export async function getImapClient(accountId, override) {
       { secure: !heuristicSecure, legacy: false, plaintext: false, why: 'opposite-modern' },
       { secure: heuristicSecure,  legacy: true,  plaintext: false, why: 'heuristic-legacy' },
       { secure: !heuristicSecure, legacy: true,  plaintext: false, why: 'opposite-legacy' },
-      // Last-resort plaintext (no encryption): for servers that advertise
-      // STARTTLS but the upgrade is broken, OR for explicitly insecure
-      // LAN-only servers. Skipped on standard secure ports.
-      ...(heuristicSecure ? [] : [{ secure: false, legacy: false, plaintext: true, why: 'plaintext-no-tls' }]),
+      ...plaintextStrategy(creds, heuristicSecure),
     ];
+    // A remembered plaintext profile is dropped when the account's policy
+    // no longer allows it.
     const remembered = lastGoodProfile.get(accountId);
-    if (remembered) {
+    if (remembered && (!remembered.plaintext || allowsPlaintext(accountTlsPolicy(creds)))) {
       strategies = [
         { secure: remembered.secure, legacy: !!remembered.legacy, plaintext: !!remembered.plaintext, why: 'remembered' },
         ...strategies.filter(s => !(s.secure === remembered.secure && s.legacy === !!remembered.legacy && !!s.plaintext === !!remembered.plaintext)),
@@ -229,6 +263,7 @@ export async function getImapClient(accountId, override) {
     } catch (err) {
       errors.push(`${s.why}: ${err.message.slice(0, 120)}`);
       try { await client.logout(); } catch {}
+      throwIfUntrustedCertificate(err, creds);
       // If the error is clearly NOT TLS-related (e.g. auth failure, DNS),
       // stop trying — more TLS combos won't help.
       if (!_looksLikeTlsMismatch(err) && !/timeout|hang/i.test(err.message)) {
@@ -263,7 +298,7 @@ export async function testImapConnection(creds) {
     { secure: !heuristicSecure, legacy: false, plaintext: false, why: 'opposite-modern' },
     { secure: heuristicSecure,  legacy: true,  plaintext: false, why: 'heuristic-legacy' },
     { secure: !heuristicSecure, legacy: true,  plaintext: false, why: 'opposite-legacy' },
-    ...(heuristicSecure ? [] : [{ secure: false, legacy: false, plaintext: true, why: 'plaintext-no-tls' }]),
+    ...plaintextStrategy(creds, heuristicSecure),
   ];
   const errors = [];
   for (const s of strategies) {
@@ -286,6 +321,7 @@ export async function testImapConnection(creds) {
     } catch (err) {
       errors.push(`• ${s.why}: ${err.message.slice(0, 160)}`);
       try { await client.logout(); } catch {}
+      throwIfUntrustedCertificate(err, creds);
       if (!_looksLikeTlsMismatch(err) && !/timeout|hang/i.test(err.message)) {
         throw err;
       }

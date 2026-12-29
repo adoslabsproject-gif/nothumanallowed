@@ -47,6 +47,8 @@ after(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
+// The local server here has no TLS: the account says so, as a user would
+// with `nha email tls`. TLS itself is tested in email-tls.test.mjs.
 const creds = (password) => ({
   smtp_host: '127.0.0.1',
   smtp_port: String(port),
@@ -54,6 +56,7 @@ const creds = (password) => ({
   password,
   email_address: 'nico@example.it',
   from_name: 'Nico',
+  tls_policy: 'plaintext',
 });
 
 describe('SMTP with the declared nodemailer', () => {

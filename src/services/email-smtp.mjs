@@ -12,25 +12,39 @@ import {
   ensureLabelsForAccount, insertAttachments, getDb,
 } from './email-db.mjs';
 import { createHash } from 'crypto';
+import { accountTlsPolicy, allowsPlaintext, certificateErrorCode, tlsOptions, untrustedCertificateError } from './email-tls.mjs';
+
+const SEND_RETRY_DELAY_MS = 2000;
 
 function threadId(messageId) {
   if (!messageId) return createHash('sha1').update(randomUUID()).digest('hex');
   return createHash('sha1').update(messageId).digest('hex');
 }
 
+// The account's tls_policy (email-tls.mjs) decides the certificate check and
+// whether STARTTLS is required: without requireTLS nodemailer sends the
+// password in clear to a server that does not offer STARTTLS.
 function getTransporter(creds, secureOverride) {
   const port = parseInt(creds.smtp_port, 10) || 587;
   const isSecure = typeof secureOverride === 'boolean' ? secureOverride : (port === 465);
+  const policy = accountTlsPolicy(creds);
   return createTransport({
     host: creds.smtp_host,
     port,
     secure: isSecure,
+    requireTLS: !isSecure && !allowsPlaintext(policy),
     auth: { user: creds.username, pass: creds.password },
     connectionTimeout: 15000,
     greetingTimeout: 10000,
     socketTimeout: 20000,
-    tls: { rejectUnauthorized: false },
+    tls: tlsOptions(policy),
   });
+}
+
+/** A certificate that does not verify becomes the error that says how to allow it; any other error stays itself. */
+function explainSmtpError(err, creds) {
+  const code = certificateErrorCode(err);
+  return code ? untrustedCertificateError(creds.smtp_host, creds.email_address || creds.username, code) : err;
 }
 
 // Dry-run SMTP test used by Settings UI. Verifies auth, optionally sends a
@@ -67,12 +81,16 @@ export async function testSmtpConnection(creds, { sendTest = false } = {}) {
   try {
     return await trySend(firstSecure);
   } catch (err) {
+    // A certificate that does not verify is the answer, not a wrong guess of
+    // the TLS mode: the other mode would meet the same certificate.
+    if (certificateErrorCode(err)) throw explainSmtpError(err, creds);
     const looksTls = /greeting|tls|ssl|wrong version number|protocol|handshake/i.test(err.message || '');
     if (looksTls) {
       try {
         const r = await trySend(!firstSecure);
         return { ...r, message: `Fallback TLS=${!firstSecure} (heuristic was wrong for this server)` };
       } catch (err2) {
+        if (certificateErrorCode(err2)) throw explainSmtpError(err2, creds);
         throw new Error(`SMTP test failed (both TLS modes): ${err.message} / ${err2.message}`);
       }
     }
@@ -128,18 +146,19 @@ export async function sendEmail(accountId, opts) {
     }));
   }
 
+  // Three attempts for a network that drops; a certificate that does not
+  // verify is not retried. Until 17.0.7 an attempt that failed before one
+  // that succeeded still threw, so a message that had left looked failed.
   const transporter = getTransporter(creds);
-  let lastError;
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 0; ; attempt++) {
     try {
       await transporter.sendMail(mailOpts);
       break;
     } catch (err) {
-      lastError = err;
-      if (attempt < 2) await new Promise(r => setTimeout(r, 2000));
+      if (certificateErrorCode(err) || attempt === 2) throw explainSmtpError(err, creds);
+      await new Promise(r => setTimeout(r, SEND_RETRY_DELAY_MS));
     }
   }
-  if (lastError) throw lastError;
 
   // ── Save to local DB as "sent" ────────────────────────────────────────
   const now = new Date().toISOString();

@@ -56,6 +56,8 @@ function initSchema(db) {
       smtp_port     INTEGER DEFAULT 587,
       username      TEXT,
       encrypted_password TEXT,  -- AES-256-GCM: iv:authTag:ciphertext (hex)
+      -- How far the IMAP and SMTP servers are trusted (email-tls.mjs)
+      tls_policy    TEXT NOT NULL DEFAULT 'verify' CHECK (tls_policy IN ('verify', 'untrusted-certificate', 'plaintext')),
       -- Sync state
       sync_status   TEXT NOT NULL DEFAULT 'idle',
       last_sync_at  TEXT,
@@ -214,8 +216,24 @@ function initSchema(db) {
     );
   `);
 
+  addMissingColumns(db);
+
   // Seed system labels for any accounts that don't have them yet
   seedSystemLabels(db);
+}
+
+/**
+ * Columns added after a mailbox was first created: CREATE TABLE IF NOT
+ * EXISTS leaves an older table as it is. tls_policy (17.0.8) starts at
+ * 'verify' for every account: up to 17.0.7 every account trusted any
+ * certificate and fell back to plaintext, and keeping that silently would
+ * keep the hole open.
+ */
+function addMissingColumns(db) {
+  const columns = new Set(db.prepare('PRAGMA table_info(email_accounts)').all().map((c) => c.name));
+  if (!columns.has('tls_policy')) {
+    db.exec("ALTER TABLE email_accounts ADD COLUMN tls_policy TEXT NOT NULL DEFAULT 'verify' CHECK (tls_policy IN ('verify', 'untrusted-certificate', 'plaintext'))");
+  }
 }
 
 const SYSTEM_LABELS = [
@@ -285,12 +303,30 @@ export function decryptPassword(encrypted) {
 
 export function listAccounts() {
   const db = getDb();
-  return db.prepare('SELECT id, type, email_address, display_name, from_name, imap_host, imap_port, smtp_host, smtp_port, username, sync_status, last_sync_at, sort_order, is_active FROM email_accounts ORDER BY sort_order, created_at').all();
+  return db.prepare('SELECT id, type, email_address, display_name, from_name, imap_host, imap_port, smtp_host, smtp_port, username, tls_policy, sync_status, last_sync_at, sort_order, is_active FROM email_accounts ORDER BY sort_order, created_at').all();
+}
+
+/**
+ * Sets how far one account trusts its servers. Only `nha email tls` calls
+ * this: weakening it is a choice the user makes by name, not a field the
+ * settings form sends along. Returns false when no account has the address.
+ */
+export function setTlsPolicyByAddress(emailAddress, policy) {
+  const db = getDb();
+  const result = db.prepare("UPDATE email_accounts SET tls_policy = ?, updated_at = datetime('now') WHERE email_address = ? COLLATE NOCASE").run(policy, emailAddress);
+  return result.changes > 0;
 }
 
 export function getAccount(id) {
   const db = getDb();
   return db.prepare('SELECT * FROM email_accounts WHERE id = ?').get(id);
+}
+
+/** The stored TLS policy of the account with this address, or 'verify' when there is none. */
+export function tlsPolicyForAddress(emailAddress) {
+  if (!emailAddress) return 'verify';
+  const row = getDb().prepare('SELECT tls_policy FROM email_accounts WHERE email_address = ? COLLATE NOCASE').get(emailAddress);
+  return row?.tls_policy || 'verify';
 }
 
 export function getAccountCredentials(id) {
