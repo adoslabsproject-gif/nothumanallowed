@@ -5164,32 +5164,78 @@ function identifyProjectType(projectDir) {
   return result;
 }
 
+// PDF and DOCX files of a project are read only if the user installed the
+// reader (npm install -g pdf-parse mammoth). Until 29/12/2026 (toolkit 17.0.5) both
+// readers failed in silence: a missing reader, a broken file and pdf-parse 2,
+// whose API is a class, all became an empty file, so no PDF was ever read
+// with the pdf-parse that npm installs today. Now a missing reader is said
+// once and a file that cannot be read is said with the reason.
+var readerProblemsSaid = new Set();
+
+function sayReaderProblem(key, message) {
+  if (readerProblemsSaid.has(key)) return;
+  readerProblemsSaid.add(key);
+  console.error(colors.yellow + '  ! ' + message + colors.reset);
+}
+
+// Each caller writes its import() in full, so the package it loads can be
+// read from the code (the toolkit's test of declared packages does).
+async function loadReader(load, pkg, kind) {
+  try {
+    return await load();
+  } catch (err) {
+    if (err && (err.code === 'ERR_MODULE_NOT_FOUND' || err.code === 'MODULE_NOT_FOUND') && String(err.message).includes(pkg)) {
+      sayReaderProblem(pkg, kind + ' files skipped: install ' + pkg + ' to read them (npm install -g ' + pkg + ')');
+    } else {
+      sayReaderProblem(pkg, kind + ' files skipped: ' + pkg + ' could not be loaded (' + (err && err.message) + ')');
+    }
+    return null;
+  }
+}
+
 /**
  * Extract text from PDF files (text-based only, not scanned/image PDFs).
- * Requires pdf-parse: npm install -g pdf-parse
+ * Reads with pdf-parse 2 (class PDFParse) or 1 (a function).
  */
 async function extractPdfText(filePath) {
+  var mod = await loadReader(function () { return import('pdf-parse'); }, 'pdf-parse', 'PDF');
+  if (!mod) return '';
   try {
-    var pdfParse = (await import('pdf-parse')).default;
     var buffer = fs.readFileSync(filePath);
-    var data = await pdfParse(buffer);
-    return data.text || '';
-  } catch {
+    if (typeof mod.PDFParse === 'function') {
+      var parser = new mod.PDFParse({ data: buffer });
+      try {
+        var result = await parser.getText();
+        return (result && result.text) || '';
+      } finally {
+        await parser.destroy();
+      }
+    }
+    if (typeof mod.default === 'function') {
+      var data = await mod.default(buffer);
+      return (data && data.text) || '';
+    }
+    sayReaderProblem('pdf-parse-api', 'PDF files skipped: this pdf-parse exports neither PDFParse (2.x) nor a function (1.x)');
+    return '';
+  } catch (err) {
+    sayReaderProblem(filePath, filePath + ': PDF not read (' + (err && err.message) + ')');
     return '';
   }
 }
 
 /**
  * Extract text from DOCX files.
- * Requires mammoth: npm install -g mammoth
  */
 async function extractDocxText(filePath) {
+  var mod = await loadReader(function () { return import('mammoth'); }, 'mammoth', 'DOCX');
+  if (!mod) return '';
   try {
-    var mammoth = await import('mammoth');
+    var mammoth = typeof mod.extractRawText === 'function' ? mod : mod.default;
     var buffer = fs.readFileSync(filePath);
-    var result = await mammoth.extractRawText({ buffer });
-    return result.value || '';
-  } catch {
+    var result = await mammoth.extractRawText({ buffer: buffer });
+    return (result && result.value) || '';
+  } catch (err) {
+    sayReaderProblem(filePath, filePath + ': DOCX not read (' + (err && err.message) + ')');
     return '';
   }
 }
@@ -12160,6 +12206,8 @@ export {
   gethClassifyConflictType,
   parseStructuredOutput,
   runClientOrchestration,
+  extractPdfText,
+  extractDocxText,
 };
 
 if (process.env.LEGION_X_LIBRARY !== '1') {

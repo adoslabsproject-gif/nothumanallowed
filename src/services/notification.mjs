@@ -3,7 +3,7 @@
  * macOS: osascript, Linux: notify-send, Webhooks: fetch POST
  */
 
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import os from 'os';
 import fs from 'fs';
 import path from 'path';
@@ -42,26 +42,54 @@ export async function notify(title, body, config) {
   }
 }
 
-function sendDesktop(title, body) {
-  const platform = os.platform();
+function runNotifier(file, args, env) {
+  execFileSync(file, args, {
+    stdio: 'ignore',
+    timeout: 10_000,
+    env: env ? { ...process.env, ...env } : process.env,
+  });
+}
+
+let desktopFailureReported = false;
+
+/**
+ * The title and body are written by others (email senders, meeting
+ * organisers): they reach the notifier only as arguments of execFile, or as
+ * environment variables that the PowerShell script reads, never as code of a
+ * shell, AppleScript or PowerShell. Until 17.0.5 they were put into a shell
+ * command, and a subject with `$(...)` ran on the user's machine.
+ */
+export function sendDesktop(title, body, platform = os.platform()) {
+  const heading = `NHA: ${title}`;
+  const text = body.slice(0, 200);
   try {
     if (platform === 'darwin') {
-      const escaped = body.replace(/"/g, '\\"').replace(/'/g, "'").slice(0, 200);
-      const escapedTitle = 'NHA: ' + title.replace(/"/g, '\\"');
-      // Try terminal-notifier first (supports click-to-open)
+      // terminal-notifier supports click-to-open; osascript is always there.
       try {
-        execSync(`which terminal-notifier`, { stdio: 'ignore' });
-        execSync(`terminal-notifier -title "${escapedTitle}" -message "${escaped}" -open "http://127.0.0.1:3847" -appIcon "" -group nha 2>/dev/null`);
+        runNotifier('terminal-notifier', ['-title', heading, '-message', text, '-open', 'http://127.0.0.1:3847', '-group', 'nha']);
       } catch {
-        // Fallback to osascript — use "NHA" as subtitle so click goes nowhere confusing
-        execSync(`osascript -e 'display notification "${escaped}" with title "${escapedTitle}" subtitle "Open nha ui to see details"'`);
+        runNotifier('osascript', [
+          '-e', 'on run argv',
+          '-e', 'display notification (item 2 of argv) with title (item 1 of argv) subtitle "Open nha ui to see details"',
+          '-e', 'end run',
+          heading, text,
+        ]);
       }
     } else if (platform === 'linux') {
-      execSync(`notify-send "NHA: ${title}" "${body.slice(0, 200)}"`);
+      runNotifier('notify-send', ['--', heading, text]);
     } else if (platform === 'win32') {
-      execSync(`powershell -Command "New-BurntToastNotification -Text 'NHA: ${title}', '${body.slice(0, 200)}'" 2>NUL`);
+      runNotifier('powershell', [
+        '-NoProfile', '-NonInteractive', '-Command',
+        'New-BurntToastNotification -Text $env:NHA_NOTIFY_TITLE, $env:NHA_NOTIFY_BODY',
+      ], { NHA_NOTIFY_TITLE: heading, NHA_NOTIFY_BODY: text });
     }
-  } catch { /* non-fatal */ }
+  } catch (err) {
+    // A machine without a notifier fails at every notification: say it once.
+    if (!desktopFailureReported) {
+      desktopFailureReported = true;
+      console.error('[notify] desktop notification failed, the next failures are not repeated:', err.message);
+    }
+  }
 }
 
 function logToFile(title, body) {

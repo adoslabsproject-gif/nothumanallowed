@@ -43,3 +43,13 @@ controls this computer. Use `--lan` only on a network you trust.
   waited for the OAuth callback. Reported by F1Security Team HLML
   (@HLMLSAMDO) on their retest of 17.0.4. Requests whose address cannot be
   parsed now get 400 (404 on the callback page) and the process keeps running.
+- 17.0.6: text written by others reached a shell. The daemon's desktop
+  notifications put the sender and subject of an email, or the title of a
+  meeting, into a shell command (only `"` escaped on macOS, nothing on Linux
+  and Windows): a subject with `$(...)` ran on the machine of a user with the
+  daemon, a connected mailbox and desktop notifications on. WebCraft ran
+  `tsc` through a shell with a project file's name in it, and `npm install`
+  with package names read from a project's imports. Notifications now reach
+  the notifier only as arguments, tsc runs without a shell, and only npm
+  package names reach `npm install`. Found while answering issue #6.
+  Update to 17.0.6.

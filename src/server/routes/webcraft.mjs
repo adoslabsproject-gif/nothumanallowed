@@ -14,7 +14,7 @@
 
 import fs   from 'fs';
 import path from 'path';
-import { exec, spawn, execSync } from 'child_process';
+import { exec, spawn } from 'child_process';
 import { createServer, Socket } from 'net';
 import { promisify } from 'util';
 import { createRequire } from 'module';
@@ -27,6 +27,8 @@ import { sendJSON, sendError, parseBody, sendSSE } from '../index.mjs';
 import { loadConfig }   from '../../config.mjs';
 import { callLLM, callLLMStream, callLLMWithTools, getApiKey, fixQwen3BPE } from '../../services/llm.mjs';
 import { NHA_DIR } from '../../constants.mjs';
+import { lintWithTsc } from '../../services/tsc-lint.mjs';
+import { npmInstallCommand } from '../../services/npm-package-name.mjs';
 import * as acorn from 'acorn';
 import acornJsx from 'acorn-jsx';
 
@@ -313,17 +315,18 @@ class SandboxManager {
       }
 
       emit({ type: 'phase', phase: 'deps', msg: 'Installing dependencies...' });
-      const installCmd = missing.length > 0
-        ? `npm install --save --prefer-offline --no-audit --no-fund ${missing.map(m => JSON.stringify(m)).join(' ')} 2>&1`
-        : 'npm install --prefer-offline --no-audit --no-fund 2>&1';
+      const prescanInstall = npmInstallCommand(missing, ['--prefer-offline', '--no-audit', '--no-fund']);
+      if (prescanInstall.refused.length > 0) {
+        emit({ type: 'warn', msg: `Not installed, not npm package names: ${prescanInstall.refused.map(m => JSON.stringify(m)).join(', ')}` });
+      }
       try {
-        const { stdout } = await execAsync(installCmd, {
+        const { stdout } = await execAsync(`${prescanInstall.command} 2>&1`, {
           cwd: projectDir,
           timeout: 180_000,
           env: { ...process.env, NODE_ENV: 'development' },
         });
         const added = stdout.match(/added (\d+) package/)?.[1] || '0';
-        emit({ type: 'status', msg: `Dependencies installed (${added} packages${missing.length ? `, batch: ${missing.join(', ')}` : ''})` });
+        emit({ type: 'status', msg: `Dependencies installed (${added} packages${prescanInstall.install.length ? `, batch: ${prescanInstall.install.join(', ')}` : ''})` });
       } catch (e) {
         const diag = _classifyInstallError(e);
         emit({ type: 'warn', msg: `npm install failed — reason: ${diag.reason}. ${diag.hint}` });
@@ -522,11 +525,15 @@ class SandboxManager {
     if (aliasedFromShim.length > 0) {
       emit({ type: 'warn', msg: `LLM hallucinated package names: ${aliasedFromShim.join(', ')} — the runtime shim already aliases these. If you still see this crash, the shim wasn't re-generated. Restart "nha ui".` });
     }
-    const uniqueMissing = [...new Set(missingModules)].filter(m => !_SHIMMED_MODULES.has(m));
+    const crashInstall = npmInstallCommand([...new Set(missingModules)].filter(m => !_SHIMMED_MODULES.has(m)), ['--no-audit', '--no-fund']);
+    if (crashInstall.refused.length > 0) {
+      emit({ type: 'warn', msg: `Not installed, not npm package names: ${crashInstall.refused.map(m => JSON.stringify(m)).join(', ')}` });
+    }
+    const uniqueMissing = crashInstall.install;
     if (uniqueMissing.length > 0 && _attempt < MAX_RETRIES) {
       emit({ type: 'phase', phase: 'autofix', msg: `Missing module${uniqueMissing.length === 1 ? '' : 's'}: ${uniqueMissing.join(', ')} — batch installing...` });
       try {
-        await execAsync(`npm install --save --no-audit --no-fund ${uniqueMissing.map(m => JSON.stringify(m)).join(' ')}`, {
+        await execAsync(crashInstall.command, {
           cwd: projectDir,
           timeout: 120_000,
           env: { ...process.env, NODE_ENV: 'development' },
@@ -572,7 +579,7 @@ class SandboxManager {
           emit({ type: 'warn', msg: `Failed to create ${missingPath}: ${e.message.slice(0, 200)}` });
         }
       }
-    } else if (missingModules.length > 0 && uniqueMissing.length === 0) {
+    } else if (missingModules.length > 0 && missingModules.every(m => _SHIMMED_MODULES.has(m))) {
       // All missing modules are shimmable in THIS version of the CLI. If we
       // reached this branch, the user has an OLDER CLI installed that doesn't
       // know about these shims yet. Surface this loudly with the exact upgrade
@@ -2740,72 +2747,8 @@ export function register(router) {
   });
 
   // ── Diagnostics (lint) — returns errors/warnings for a file ───────────────
-  // ── TypeScript checkJs linter — enterprise-grade diagnostics ─────────────────
-
-  let _tscPath = null;
-  let _tscChecked = false;
-
-  function findTsc() {
-    if (_tscChecked) return _tscPath;
-    _tscChecked = true;
-    // Our own bundled tsc (from package dependency)
-    const __dir = path.dirname(fileURLToPath(import.meta.url));
-    const candidates = [
-      path.resolve(__dir, '../../../node_modules/.bin/tsc'),
-      path.resolve(__dir, '../../../../node_modules/.bin/tsc'),
-    ];
-    // Also try global — execSync imported at top of file (ESM).
-    try {
-      const globalTsc = execSync('which tsc 2>/dev/null || where tsc 2>nul', { encoding: 'utf-8', timeout: 3000 }).trim();
-      if (globalTsc) candidates.push(globalTsc);
-    } catch {}
-    for (const c of candidates) {
-      try { if (fs.existsSync(c)) { _tscPath = c; return c; } } catch {}
-    }
-    return null;
-  }
-
-  async function lintJSWithTypeScript(projectDir, relPath) {
-    const tsc = findTsc();
-    if (!tsc) return null; // fallback to acorn
-
-    const absFile = path.join(projectDir, relPath);
-    if (!fs.existsSync(absFile)) return null;
-
-    try {
-      const { stdout, stderr } = await execAsync(
-        `"${tsc}" --noEmit --checkJs --allowJs --target es2020 --moduleResolution bundler --skipLibCheck --ignoreConfig "${absFile}" 2>&1`,
-        { cwd: projectDir, timeout: 10000 }
-      );
-      const output = stdout || stderr || '';
-      const diagnostics = [];
-      // Parse tsc output: path(line,col): error TSxxxx: message
-      const lineRegex = /\((\d+),(\d+)\):\s+(error|warning)\s+TS\d+:\s+(.+)/g;
-      let m;
-      while ((m = lineRegex.exec(output)) !== null) {
-        diagnostics.push({
-          from: { line: parseInt(m[1]), col: parseInt(m[2]) - 1 },
-          severity: m[3] === 'error' ? 'error' : 'warning',
-          message: m[4].trim(),
-        });
-      }
-      return diagnostics;
-    } catch (e) {
-      // tsc returns exit code 1 when there are errors — parse its output
-      const output = e.stdout || e.stderr || e.message || '';
-      const diagnostics = [];
-      const lineRegex = /\((\d+),(\d+)\):\s+(error|warning)\s+TS\d+:\s+(.+)/g;
-      let m;
-      while ((m = lineRegex.exec(output)) !== null) {
-        diagnostics.push({
-          from: { line: parseInt(m[1]), col: parseInt(m[2]) - 1 },
-          severity: m[3] === 'error' ? 'error' : 'warning',
-          message: m[4].trim(),
-        });
-      }
-      return diagnostics.length > 0 ? diagnostics : null;
-    }
-  }
+  // The TypeScript checkJs linter is lintWithTsc (services/tsc-lint.mjs);
+  // when it returns null the acorn linter below answers.
 
   // ── Acorn fallback linter — AST-based diagnostics ──────────────────────────
 
@@ -3206,7 +3149,7 @@ export function register(router) {
       if (['js', 'mjs', 'jsx', 'cjs'].includes(ext)) {
         try {
           const projectDir = ProjectStore.dir(projectName);
-          const tsDiags = await lintJSWithTypeScript(projectDir, relPath).catch(() => null);
+          const tsDiags = await lintWithTsc(projectDir, relPath);
           diagnostics = tsDiags || lintJS(content, relPath, projectName) || [];
         } catch (e) {
           console.error('[lint] JS linter crashed for', relPath, ':', e.message);
@@ -3524,7 +3467,7 @@ ${original.slice(0, 12_000)}`;
         let diags = [];
         if (['js', 'mjs', 'jsx', 'cjs'].includes(ext)) {
           try {
-            const tsDiags = await lintJSWithTypeScript(dir, relPath);
+            const tsDiags = await lintWithTsc(dir, relPath);
             diags = tsDiags || lintJS(content, relPath, projectName);
           } catch { diags = lintJS(content, relPath, projectName); }
         } else if (ext === 'json') {

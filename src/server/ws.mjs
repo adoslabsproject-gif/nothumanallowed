@@ -1,22 +1,19 @@
 /**
  * WebSocket handler — broadcasts daemon events + interactive terminal.
- * Uses the `ws` package already bundled in nha-cli.
+ *
+ * `ws` is imported by name, so Node finds it wherever npm put it. Until
+ * 17.0.5 it was required from '../../node_modules/ws', which exists only
+ * when npm nests the dependencies inside the package (`npm i -g`): with
+ * `npx` or a local install `nha ui` could not start.
  */
 
-import { createRequire } from 'module';
+import { WebSocketServer } from 'ws';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { fileURLToPath } from 'url';
 import { execFile } from 'child_process';
 import { NHA_DIR } from '../constants.mjs';
 import { guardUpgrade, parseRequestTarget } from './request-guard.mjs';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire(import.meta.url);
-const { WebSocketServer } = require(
-  path.resolve(__dirname, '../../node_modules/ws/index.js')
-);
 
 let wss = null;
 let wssTerminal = null;
