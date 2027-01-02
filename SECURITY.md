@@ -5,7 +5,7 @@
 Please report it privately, not in a public issue:
 
 - through GitHub: **Security → Report a vulnerability** on this repository;
-- or by email to ados.labsproject@gmail.com.
+- or by email to info@nicia.it.
 
 You will get an answer within a few days. We fix confirmed issues in a new
 release, publish a GitHub security advisory, request a CVE where it applies,
